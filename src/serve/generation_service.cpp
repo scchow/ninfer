@@ -311,7 +311,6 @@ public:
 
     void publish(ninfer::OutputEvent event) override {
         if (disconnected_) { return; }
-<<<<<<< HEAD
         deliver([&] {
             std::visit(
                 [&](const auto& delta) {
