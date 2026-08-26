@@ -38,4 +38,7 @@ ninfer::RequestOptions to_request_options(const GenerationRequest& req, const Se
                                           const ResolvedPromptSemantics& semantics,
                                           bool allow_prefix_reuse);
 
+// Renders one tool definition into the JSON string the frontend contract builder consumes.
+std::string render_tool_definition(const ToolDefinition& tool);
+
 } // namespace ninfer::serve

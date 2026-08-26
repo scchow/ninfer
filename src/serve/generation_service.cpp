@@ -3,15 +3,20 @@
 
 #include "product/media_acquire/acquire.h"
 #include "serve/translate.h"
+#include "models/qwen3_5/frontend/tool_call_parser.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <iterator>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
+
+namespace fi = ninfer::models::qwen3_5::frontend;
 
 namespace ninfer::serve {
 
@@ -251,9 +256,22 @@ void check_preparation_control(Clock::time_point deadline,
     }
 }
 
+// True when the string is empty or whitespace-only (ASCII).
+bool is_ascii_blank(std::string_view text) {
+    for (const unsigned char c : text) {
+        if (std::isspace(c) == 0) { return false; }
+    }
+    return true;
+}
+
 class ServiceOutputSink final : public ninfer::OutputSink {
 public:
-    explicit ServiceOutputSink(const StreamSink& sink) : sink_(&sink) {}
+    ServiceOutputSink(const StreamSink& sink, bool filter_tool_calls,
+                      std::shared_ptr<const fi::ToolCallOutputContract> contract,
+                      std::size_t max_tool_name_length)
+        : sink_(&sink),
+          filter_tool_calls_(filter_tool_calls),
+          reasoning_filter_(std::move(contract), max_tool_name_length) {}
 
     void start(ninfer::GenerationStart start) override {
         deliver([&] {
@@ -275,18 +293,38 @@ public:
 
     void publish(ninfer::OutputDelta delta) override {
         if (delta.text.empty()) { return; }
-        deliver([&] {
-            if (delta.channel == ninfer::OutputChannel::Reasoning) {
-                if (sink_->on_reasoning) { sink_->on_reasoning(delta.text); }
-            } else {
+        if (disconnected_) { return; }
+        if (delta.channel == ninfer::OutputChannel::Reasoning) {
+            if (!sink_->on_reasoning) { return; }
+            // With tools enabled, hold back a trailing reasoning region that could be a
+            // tool call: when the model skips think-close it emits the call in this channel,
+            // and streaming it verbatim would bake raw tool XML into client history.
+            std::string visible =
+                filter_tool_calls_ ? reasoning_filter_.feed(delta.text) : std::move(delta.text);
+            deliver([&] { publish_reasoning(visible); });
+        } else {
+            deliver([&] {
                 if (sink_->on_content) { sink_->on_content(delta.text); }
-            }
-        });
+            });
+        }
+    }
+
+    // Discards each held-back tool region that was salvaged into structured calls; otherwise
+    // flushes the decoder's restored region verbatim.
+    void finish(bool reasoning_salvaged) {
+        if (filter_tool_calls_ && !reasoning_salvaged) {
+            deliver([&] { publish_reasoning(reasoning_filter_.finish().content); });
+        }
+    }
+
+private:
+    void publish_reasoning(const std::string& text) {
+        if (text.empty() || !sink_->on_reasoning) { return; }
+        sink_->on_reasoning(text);
     }
 
     [[nodiscard]] bool disconnected() const noexcept { return disconnected_; }
 
-private:
     template <class Callback>
     void deliver(Callback&& callback) {
         if (disconnected_) { return; }
@@ -296,6 +334,8 @@ private:
     }
 
     const StreamSink* sink_ = nullptr;
+    bool filter_tool_calls_ = false;
+    fi::ToolCallOutputDecoder reasoning_filter_;
     bool disconnected_      = false;
 };
 
@@ -380,6 +420,14 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
     prepared.thinking_budget     = request_options.execution.thinking.budget;
     prepared.reasoning_effort    = semantics.reasoning_effort;
     prepared.preserve_thinking   = semantics.preserve_thinking;
+    prepared.tool_capable        = request.uses_tools();
+    prepared.tool_name_max_length = request.tool_name_max_length;
+    if (prepared.tool_capable) {
+        prepared.tool_jsons.reserve(request.tools.size());
+        for (const ToolDefinition& tool : request.tools) {
+            prepared.tool_jsons.push_back(render_tool_definition(tool));
+        }
+    }
     const bool request_has_media = request.media_item_count() != 0;
     if (request_has_media && !options_.enable_vision) {
         const std::invalid_argument error("Vision is disabled for this server");
@@ -483,7 +531,13 @@ int GenerationService::count_prompt_tokens(const GenerationRequest& request,
 GenerationOutcome GenerationService::run(PreparedRequest& prepared, const StreamSink* sink,
                                          std::function<bool()> is_cancelled) {
     std::unique_ptr<ServiceOutputSink> output_sink;
-    if (sink != nullptr) { output_sink = std::make_unique<ServiceOutputSink>(*sink); }
+    if (sink != nullptr) {
+        output_sink = std::make_unique<ServiceOutputSink>(
+            *sink, prepared.tool_capable,
+            prepared.tool_capable ? fi::build_tool_call_output_contract(prepared.tool_jsons, true)
+                                  : nullptr,
+            prepared.tool_name_max_length);
+    }
     ninfer::OutputSink* public_sink = output_sink.get();
     ninfer::CancellationView cancellation;
     if (is_cancelled || sink != nullptr) {
@@ -542,6 +596,28 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
 
     outcome.tool_calls      = std::move(result.tool_calls);
     outcome.tool_call_parse = result.tool_call_parse;
+
+    bool reasoning_salvaged = false;
+    if (prepared.tool_capable && outcome.tool_calls.empty()) {
+        // Salvage: with thinking on the model can skip think-close and emit its tool call
+        // while still in the reasoning channel (~10% of tool turns). The content-channel
+        // decoder never sees those, so without this the turn ends finish=stop with raw tool
+        // XML stranded in reasoning_content and no structured calls for clients to execute.
+        auto salvage_contract = fi::build_tool_call_output_contract(prepared.tool_jsons, true);
+        fi::ParsedToolCallOutput leaked =
+            fi::parse_qwen_tool_call_output(outcome.reasoning, prepared.tool_name_max_length,
+                                            *salvage_contract);
+        if (leaked.is_tool_call_response) {
+            outcome.tool_calls      = std::move(leaked.tool_calls);
+            outcome.reasoning       = std::move(leaked.content);
+            reasoning_salvaged      = true;
+            // Keep the message a clean tool response when the content channel was blank.
+            if (is_ascii_blank(outcome.text)) { outcome.text.clear(); }
+        }
+    }
+    if (output_sink) {
+        output_sink->finish(reasoning_salvaged);
+    }
     return outcome;
 }
 

@@ -109,6 +109,9 @@ struct PreparedRequest {
     std::optional<std::uint32_t> thinking_budget;
     std::optional<ninfer::ReasoningEffort> reasoning_effort;
     std::optional<bool> preserve_thinking;
+    bool tool_capable                 = false;
+    std::size_t tool_name_max_length  = 64;
+    std::vector<std::string> tool_jsons;
     std::shared_ptr<RequestLifetime> lifetime;
 };
 
