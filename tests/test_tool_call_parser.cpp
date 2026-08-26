@@ -733,6 +733,99 @@ int test_incremental_embedded_parameter_markup() {
     return failures;
 }
 
+// Reasoning-channel salvage: with thinking on, the model can skip think-close and emit its
+// tool call while still in the reasoning channel. GenerationService::run re-runs this parser
+// on outcome.reasoning when the content channel produced no tool response; these tests pin the
+// shapes that shape must handle (see docs/arch/gotchas/pitfalls.md, NInfer leak entry).
+int test_reasoning_leak_salvage_shape() {
+    // Realistic leak: thinking preamble, then a complete block at the reasoning tail.
+    const std::string reasoning = "Let me check what is in the directory first.\n"
+                                  "<tool_call>\n"
+                                  "<function=bash>\n"
+                                  "<parameter=command>\nls /tmp\n</parameter>\n"
+                                  "</function>\n"
+                                  "</tool_call>";
+    const auto parsed =
+        fi::parse_qwen_tool_call_output(reasoning, 64, kLegacyContract);
+    int failures = 0;
+    failures += check(parsed.is_tool_call_response, "reasoning leak parses as tool response");
+    failures += check(parsed.tool_calls.size() == 1, "leaked call salvaged");
+    failures += check(parsed.tool_calls[0].name == "bash", "salvaged call name");
+    const Json args = Json::parse(parsed.tool_calls[0].arguments_json);
+    failures += check(args.at("command") == "ls /tmp", "salvaged call arguments");
+    failures += check(parsed.content == "Let me check what is in the directory first.",
+                      "real reasoning preamble kept, XML stripped");
+    return failures;
+}
+
+int test_reasoning_leak_multiple_blocks() {
+    // Two complete blocks at the reasoning tail: both must be salvaged.
+    const std::string reasoning = "I need two commands.\n"
+                                  "<tool_call>\n<function=a>\n<parameter=x>\n1\n</parameter>\n</function>\n</tool_call>\n"
+                                  "<tool_call>\n<function=b>\n<parameter=y>\ntwo\n</parameter>\n</function>\n</tool_call>";
+    const auto parsed =
+        fi::parse_qwen_tool_call_output(reasoning, 64, kLegacyContract);
+    int failures = 0;
+    failures += check(parsed.is_tool_call_response, "multi-block reasoning leak is tool response");
+    failures += check(parsed.tool_calls.size() == 2, "both leaked calls salvaged");
+    failures += check(parsed.content == "I need two commands.", "preamble kept for multi-block");
+    return failures;
+}
+
+int test_reasoning_without_tool_xml_untouched() {
+    // No marker in reasoning: parser must be a no-op so healthy turns are untouched.
+    const std::string reasoning = "Plain thinking text with no tool markers.\n";
+    const auto parsed =
+        fi::parse_qwen_tool_call_output(reasoning, 64, kLegacyContract);
+    int failures = 0;
+    failures += check(!parsed.is_tool_call_response, "plain reasoning is not a tool response");
+    failures += check(parsed.content == reasoning, "plain reasoning preserved verbatim");
+    failures += check(parsed.tool_calls.empty(), "no calls from plain reasoning");
+    return failures;
+}
+
+int test_reasoning_truncated_block_no_salvage() {
+    // Generation cut mid-call in the reasoning channel: no complete block, so nothing is
+    // salvaged and the raw text stays as content (turn remains a normal stop).
+    const std::string reasoning = "Let me run it.\n<tool_call>\n<function=bash>\n<parameter=command>\nls";
+    const auto parsed =
+        fi::parse_qwen_tool_call_output(reasoning, 64, kLegacyContract);
+    int failures = 0;
+    failures += check(!parsed.is_tool_call_response, "truncated reasoning block not salvaged");
+    failures += check(parsed.content == reasoning, "truncated reasoning preserved verbatim");
+    return failures;
+}
+
+int test_reasoning_channel_filter_holdback() {
+    // Streaming hygiene: the same ToolCallOutputDecoder guards the reasoning channel. While a
+    // trailing region could still be a tool call it must not be emitted; at finish a complete
+    // block is retained structurally (region dropped), an incomplete one is restored verbatim.
+    const std::string stream = "thinking out loud\n<tool_call>\n<function=bash>\n<parameter=command>\nls\n"
+                               "</parameter>\n</function>\n</tool_call>";
+    fi::ToolCallOutputDecoder salvaged(std::make_shared<const fi::ToolCallOutputContract>(kLegacyContract), 64);
+    std::string visible;
+    for (std::size_t i = 0; i < stream.size(); i += 7) {
+        visible += salvaged.feed(stream.substr(i, 7));
+    }
+    const auto terminal = salvaged.finish();
+    int failures = 0;
+    failures += check(visible == "thinking out loud",
+                      "reasoning filter held back trailing tool region");
+    failures += check(terminal.content.empty(), "salvaged reasoning region dropped at finish");
+    failures += check(terminal.tool_calls.size() == 1, "salvaged region retained structurally at finish");
+
+    const std::string truncated = "thinking out loud\n<tool_call>\n<function=bash>";
+    fi::ToolCallOutputDecoder not_salvaged(std::make_shared<const fi::ToolCallOutputContract>(kLegacyContract), 64);
+    std::string restored;
+    for (std::size_t i = 0; i < truncated.size(); i += 7) {
+        restored += not_salvaged.feed(truncated.substr(i, 7));
+    }
+    restored += not_salvaged.finish().content;
+    failures += check(restored == truncated,
+                      "non-salvaged reasoning region flushed verbatim at finish");
+    return failures;
+}
+
 } // namespace
 
 int main() {
@@ -756,6 +849,11 @@ int main() {
     failures += test_incremental_valid_and_boolean();
     failures += test_incremental_fallback_preserves_bytes();
     failures += test_incremental_embedded_parameter_markup();
+    failures += test_reasoning_leak_salvage_shape();
+    failures += test_reasoning_leak_multiple_blocks();
+    failures += test_reasoning_without_tool_xml_untouched();
+    failures += test_reasoning_truncated_block_no_salvage();
+    failures += test_reasoning_channel_filter_holdback();
     if (failures == 0) { std::cout << "ok\n"; }
     return failures == 0 ? 0 : 1;
 }
