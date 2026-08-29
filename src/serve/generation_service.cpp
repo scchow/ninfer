@@ -311,6 +311,7 @@ public:
 
     void publish(ninfer::OutputEvent event) override {
         if (disconnected_) { return; }
+<<<<<<< HEAD
         deliver([&] {
             std::visit(
                 [&](const auto& delta) {
@@ -327,6 +328,7 @@ public:
                                                       : std::move(delta.text);
                             publish_reasoning(visible);
                         } else if (sink_->on_content) {
+                            saw_content_ = true;
                             sink_->on_content(delta.text);
                         }
                     } else if constexpr (std::is_same_v<T, ninfer::ToolCallStart>) {
@@ -351,7 +353,11 @@ public:
 
 private:
     void publish_reasoning(const std::string& text) {
-        if (text.empty() || !sink_->on_reasoning) { return; }
+        // Once content has streamed, late reasoning cannot be delivered: the chat and
+        // Anthropic stream shapes are reasoning-then-content only. The bytes remain in
+        // GenerationOutcome.reasoning for non-stream consumers; dropping them loses at most
+        // trailing whitespace or a partial tool-call marker from the salvage holdback.
+        if (saw_content_ || text.empty() || !sink_->on_reasoning) { return; }
         sink_->on_reasoning(text);
     }
     }
@@ -368,6 +374,7 @@ private:
 
     const StreamSink* sink_ = nullptr;
     bool filter_tool_calls_ = false;
+    bool saw_content_       = false;
     fi::ToolCallOutputDecoder reasoning_filter_;
     bool disconnected_      = false;
 };
