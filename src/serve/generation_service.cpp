@@ -244,7 +244,10 @@ public:
                 filter_tool_calls_ ? reasoning_filter_.feed(delta.text) : std::move(delta.text);
             publish_reasoning(visible);
         } else {
-            if (sink_->on_content) { sink_->on_content(delta.text); }
+            if (sink_->on_content) {
+                saw_content_ = true;
+                sink_->on_content(delta.text);
+            }
         }
     }
 
@@ -258,12 +261,17 @@ public:
 
 private:
     void publish_reasoning(const std::string& text) {
-        if (text.empty() || !sink_->on_reasoning) { return; }
+        // Once content has streamed, late reasoning cannot be delivered: the chat and
+        // Anthropic stream shapes are reasoning-then-content only. The bytes remain in
+        // GenerationOutcome.reasoning for non-stream consumers; dropping them loses at most
+        // trailing whitespace or a partial tool-call marker from the salvage holdback.
+        if (saw_content_ || text.empty() || !sink_->on_reasoning) { return; }
         sink_->on_reasoning(text);
     }
 
     const StreamSink* sink_ = nullptr;
     bool filter_tool_calls_ = false;
+    bool saw_content_       = false;
     fi::ToolCallOutputDecoder reasoning_filter_;
 };
 
