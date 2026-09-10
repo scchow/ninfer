@@ -533,7 +533,7 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
         }
     }
     if (output_sink) {
-        outcome.streamed_content_bytes = output_sink->finish(reasoning_salvaged);
+        output_sink->finish(reasoning_salvaged);
     }
     return outcome;
 }
