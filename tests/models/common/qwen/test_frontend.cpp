@@ -2884,13 +2884,12 @@ int test_stray_think_close_dropped(const Frontend& frontend) {
         ninfer::MessagePart{.kind = ninfer::MessagePartKind::Text, .text = "x", .media = {}});
     ninfer::PromptInput input;
     input.messages.push_back(std::move(message));
-    input.options.add_generation_prompt = true;
     input.options.enable_thinking       = false;
     auto prompt                         = frontend.prepare(std::move(input));
     auto session                        = frontend.make_output_session(prompt, {});
     // token 3 = "thought</thi", token 4 = "nk>\n\nanswer" -> "</think>\n\nanswer"
     const std::array<ninfer::TokenId, 2> tokens{3, 4};
-    const auto decision = session.preview(tokens, 2, ninfer::FinishReason::OutputLimit);
+    const auto decision = session.preview_model(tokens, 2, ninfer::FinishReason::OutputLimit);
     int failures        = check(decision.accepted_tokens == 2,
                                 "stray-close session did not accept both tokens");
     const auto output   = session.commit_preview();
@@ -2909,13 +2908,12 @@ int test_second_think_close_dropped(const Frontend& frontend) {
         ninfer::MessagePart{.kind = ninfer::MessagePartKind::Text, .text = "x", .media = {}});
     ninfer::PromptInput input;
     input.messages.push_back(std::move(message));
-    input.options.add_generation_prompt = true;
     input.options.enable_thinking       = true;
     auto prompt                         = frontend.prepare(std::move(input));
     auto session                        = frontend.make_output_session(prompt, {});
     // 3+4 close thinking and yield "answer"; then 3+4 again = stray close + "answer".
     const std::array<ninfer::TokenId, 4> tokens{3, 4, 3, 4};
-    const auto decision = session.preview(tokens, 4, ninfer::FinishReason::OutputLimit);
+    const auto decision = session.preview_model(tokens, 4, ninfer::FinishReason::OutputLimit);
     int failures        = check(decision.accepted_tokens == 4,
                                 "double-close session did not accept all tokens");
     const auto output   = session.commit_preview();
