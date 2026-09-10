@@ -51,6 +51,8 @@ struct ServeOptions {
     bool enable_thinking =
         true; // default thinking mode for the generation prompt (--no-thinking opts out)
     bool preserve_thinking = false;
+    ChatStyle chat_style = ChatStyle::Default; // process-wide default; per-request override
+                                               // (JSON "chat_style") not yet implemented.
     std::optional<std::uint32_t> default_thinking_budget;
     int default_max_tokens = kDefaultMaxTokens;
     bool enable_cors       = false; // send permissive CORS headers for browser UIs

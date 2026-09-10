@@ -66,11 +66,22 @@ KvCapacityPolicy parse_kv_capacity(const char* text) {
     return KvCapacityPolicy::explicit_capacity(parse_u32(text, "kv-capacity"));
 }
 
-ReasoningEffort parse_reasoning_effort(std::string_view text) {
+ReasoningEffort parse_reasoning_effort(std::string_view text, bool& force_disable_thinking) {
     if (text == "low") { return ReasoningEffort::Low; }
     if (text == "medium") { return ReasoningEffort::Medium; }
     if (text == "xhigh") { return ReasoningEffort::XHigh; }
+    if (text == "none") {
+        // CLI sugar: --reasoning-effort none is equivalent to --no-thinking.
+        force_disable_thinking = true;
+        return ReasoningEffort::Medium;
+    }
     throw std::invalid_argument("invalid reasoning-effort: " + std::string(text));
+}
+
+ChatStyle parse_chat_style(std::string_view text) {
+    if (text == "default")     { return ChatStyle::Default; }
+    if (text == "sharp-v22.1") { return ChatStyle::SharpV22_1; }
+    throw std::invalid_argument("invalid chat-style (use default|sharp-v22.1): " + std::string(text));
 }
 
 } // namespace
@@ -87,7 +98,7 @@ std::string usage_text(const char* argv0) {
            "       [--presence-penalty F] [--frequency-penalty F] [--seed N] [--greedy]\n"
            "       [--stop-token-id N]... [--stop <text>]... [--reasoning-stop <text>]...\n"
            "       [--raw-output] [--print-token-ids] [--no-thinking] [--thinking-budget N]\n"
-           "       [--reasoning-effort low|medium|xhigh] [--vision]\n"
+           "       [--reasoning-effort low|medium|xhigh] [--chat-style default|sharp-v22.1] [--vision]\n"
            "       [--no-cuda-graph]\n"
            "       [--log-level trace|debug|info|warning|error|critical|off]\n"
            "\n"
@@ -153,7 +164,14 @@ Options parse_options(int argc, char** argv) {
         } else if (arg == "--thinking-budget") {
             options.thinking_budget = parse_u32(value(arg), "thinking-budget");
         } else if (arg == "--reasoning-effort") {
-            options.reasoning_effort = parse_reasoning_effort(value(arg));
+            bool force_no_thinking = false;
+            options.reasoning_effort = parse_reasoning_effort(value(arg), force_no_thinking);
+            if (force_no_thinking) {
+                options.enable_thinking = false;
+                options.reasoning_effort = std::nullopt;  // 'none' == --no-thinking
+            }
+        } else if (arg == "--chat-style") {
+            options.chat_style = parse_chat_style(value(arg));
         } else if (arg == "--vision") {
             options.enable_vision = true;
         } else if (arg == "--no-cuda-graph") {

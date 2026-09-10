@@ -367,14 +367,19 @@ struct ChatMessage {
 };
 
 enum class ReasoningEffort : std::uint8_t {
+    None,
+    Minimal,
     Low,
     Medium,
+    High,
     XHigh,
+    Max,
 };
 
 struct ReasoningEffortCapabilities {
     bool low    = false;
     bool medium = false;
+    bool high   = false;
     bool xhigh  = false;
     std::optional<ReasoningEffort> default_effort;
 
@@ -384,8 +389,17 @@ struct ReasoningEffortCapabilities {
             return low;
         case ReasoningEffort::Medium:
             return medium;
+        case ReasoningEffort::High:
+            return high;
         case ReasoningEffort::XHigh:
             return xhigh;
+        // None/Minimal/Max are accepted values (Sharp v22.1 spec) but they alias
+        // onto the 3 base instructions at the render layer; report them as
+        // unsupported so the model is steered to the closest supported level.
+        case ReasoningEffort::None:
+        case ReasoningEffort::Minimal:
+        case ReasoningEffort::Max:
+            return false;
         }
         return false;
     }
@@ -394,6 +408,16 @@ struct ReasoningEffortCapabilities {
 struct PromptCapabilities {
     bool enable_thinking = false;
     ReasoningEffortCapabilities reasoning_effort;
+};
+
+enum class ChatStyle : std::uint8_t {
+    // Stock NInfer chat-template semantics: no overlay applied.
+    Default,
+    // Sharp v22.1 chat-template semantics: appends a terseness instruction to the
+    // leading system content and shifts the default reasoning effort to Medium.
+    // Implemented as a post-render annotation on the CompiledChatTemplate output;
+    // does not modify the official .ninfer artifact or its embedded template hash.
+    SharpV22_1,
 };
 
 enum class PromptContinuationMode : std::uint8_t {
@@ -407,6 +431,7 @@ struct PromptOptions {
     std::optional<ReasoningEffort> reasoning_effort;
     bool preserve_thinking = false;
     bool add_vision_id     = false;
+    ChatStyle chat_style   = ChatStyle::Default;
     std::vector<std::string> tool_jsons;
 };
 

@@ -36,6 +36,8 @@ constexpr std::string_view kXHighReasoningInstructions =
     "assumptions, consider plausible alternatives, and prioritize correctness, consistency, and "
     "clarity in the final answer.";
 
+// Sharp v22.1 terseness instruction is defined in chat_template.h so tests can
+// reference the production constant.
 bool is_instruction_role(ChatRole role) noexcept {
     return role == ChatRole::System || role == ChatRole::Developer;
 }
@@ -336,8 +338,11 @@ RenderedToolsSystemBlock render_tools_system_block(const std::vector<std::string
     return out;
 }
 
-std::string_view resolve_reasoning_instructions(ChatTemplateSemantics semantics,
-                                                const ChatRenderOptions& options) {
+// Default chat-style: 3-level reasoning-effort resolution (Low/Medium/XHigh).
+// ThinkingToggle semantics ignores reasoning effort entirely; enable_thinking=false
+// silently drops it; default_effort is XHigh (upstream's choice).
+std::string_view resolve_default_reasoning_instructions(ChatTemplateSemantics semantics,
+                                                       const ChatRenderOptions& options) {
     if (semantics == ChatTemplateSemantics::ThinkingToggle) {
         if (options.reasoning_effort) {
             throw std::invalid_argument("loaded chat template does not support reasoning effort");
@@ -351,13 +356,52 @@ std::string_view resolve_reasoning_instructions(ChatTemplateSemantics semantics,
         }
         return {};
     }
-
     switch (options.reasoning_effort.value_or(ReasoningEffort::XHigh)) {
     case ReasoningEffort::Low:
         return kLowReasoningInstructions;
     case ReasoningEffort::Medium:
         return {};
     case ReasoningEffort::XHigh:
+        return kXHighReasoningInstructions;
+    case ReasoningEffort::None:
+    case ReasoningEffort::Minimal:
+    case ReasoningEffort::High:
+    case ReasoningEffort::Max:
+        // The 3-level default chat-style doesn't accept the 4 extended levels.
+        // Treat them as their closest-supported level (so a stale request doesn't
+        // throw); renderer would have rejected already if the model is strict.
+        switch (options.reasoning_effort.value()) {
+        case ReasoningEffort::None:
+        case ReasoningEffort::Minimal: return kLowReasoningInstructions;
+        default: return kXHighReasoningInstructions;
+        }
+    }
+    throw std::invalid_argument("invalid reasoning effort");
+}
+
+// Sharp v22.1 chat-style: 7-level input mapped to 3 underlying instructions.
+// Matches the Sharp v22.1 Jinja semantics: None/Medium emit no reasoning instruction;
+// Minimal/Low emit kLowReasoningInstructions; High/XHigh/Max emit kXHighReasoningInstructions.
+// Sharp v22.1 silently ignores reasoning effort when thinking is disabled.
+std::string_view resolve_sharp_reasoning_instructions(ChatTemplateSemantics semantics,
+                                                     const ChatRenderOptions& options) {
+    if (semantics == ChatTemplateSemantics::ThinkingToggle) {
+        if (options.reasoning_effort) {
+            throw std::invalid_argument("loaded chat template does not support reasoning effort");
+        }
+        return {};
+    }
+    if (!options.enable_thinking) { return {}; }
+    switch (options.reasoning_effort.value_or(ReasoningEffort::Medium)) {
+    case ReasoningEffort::Medium:
+    case ReasoningEffort::None:
+        return {};
+    case ReasoningEffort::Minimal:
+    case ReasoningEffort::Low:
+        return kLowReasoningInstructions;
+    case ReasoningEffort::High:
+    case ReasoningEffort::XHigh:
+    case ReasoningEffort::Max:
         return kXHighReasoningInstructions;
     }
     throw std::invalid_argument("invalid reasoning effort");
@@ -412,15 +456,22 @@ RenderedFragment ChatMessage::rendered_content(bool add_vision_id, int* image_co
 }
 
 CompiledChatTemplate CompiledChatTemplate::resolve(std::string_view source) {
+    return resolve(source, ninfer::ChatStyle::Default);
+}
+
+CompiledChatTemplate CompiledChatTemplate::resolve(std::string_view source,
+                                                  ninfer::ChatStyle chat_style) {
     const Sha256Digest digest = sha256(source);
+    ChatTemplateSemantics semantics;
     if (digest == kThinkingToggleTemplateDigest) {
-        return CompiledChatTemplate(ChatTemplateSemantics::ThinkingToggle);
+        semantics = ChatTemplateSemantics::ThinkingToggle;
+    } else if (digest == kReasoningEffortTemplateDigest) {
+        semantics = ChatTemplateSemantics::ReasoningEffort;
+    } else {
+        throw std::invalid_argument("unsupported frontend/chat_template.jinja (sha256 " +
+                                    sha256_hex(digest) + ")");
     }
-    if (digest == kReasoningEffortTemplateDigest) {
-        return CompiledChatTemplate(ChatTemplateSemantics::ReasoningEffort);
-    }
-    throw std::invalid_argument("unsupported frontend/chat_template.jinja (sha256 " +
-                                sha256_hex(digest) + ")");
+    return CompiledChatTemplate(semantics, chat_style);
 }
 
 PromptCapabilities CompiledChatTemplate::capabilities() const noexcept {
@@ -431,12 +482,21 @@ PromptCapabilities CompiledChatTemplate::capabilities() const noexcept {
         result.reasoning_effort.medium         = true;
         result.reasoning_effort.xhigh          = true;
         result.reasoning_effort.default_effort = ReasoningEffort::XHigh;
+        if (chat_style_ == ChatStyle::SharpV22_1) {
+            // Sharp v22.1 also accepts 'high' reasoning effort; default shifts to Medium
+            // for terseness/brevity trade-off.
+            result.reasoning_effort.high          = true;
+            result.reasoning_effort.default_effort = ReasoningEffort::Medium;
+        }
     }
     return result;
 }
 
 RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messages,
                                           ChatRenderOptions options) const {
+    // Propagate this template's chat_style to the render options so reasoning-effort
+    // selection and any future per-style rendering branches can read it.
+    options.chat_style = chat_style_;
     if (messages.empty()) { throw std::invalid_argument("chat messages must not be empty"); }
 
     const bool continue_final_assistant =
@@ -459,7 +519,9 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
 
     const bool effort_template = semantics_ == ChatTemplateSemantics::ReasoningEffort;
     const std::string_view reasoning_instructions =
-        resolve_reasoning_instructions(semantics_, options);
+        chat_style_ == ninfer::ChatStyle::SharpV22_1
+            ? resolve_sharp_reasoning_instructions(semantics_, options)
+            : resolve_default_reasoning_instructions(semantics_, options);
 
     std::size_t message_begin = 0;
     RenderedFragment leading_instruction_raw;
@@ -475,6 +537,13 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
             slice_fragment(leading_instruction_raw, leading_trim_begin, leading_trim_end);
         message_begin = 1;
     }
+
+    // Sharp v22.1: when no system message is provided, the terseness instruction
+    // still needs to live somewhere. Capture it as a flag so the system-block
+    // emission branch below can emit it directly without skipping the user
+    // message (messages[0] in this case).
+    const bool sharp_needs_synthetic_system =
+        chat_style_ == ChatStyle::SharpV22_1 && message_begin == 0;
 
     RenderBuilder rendered;
     std::vector<std::size_t> tool_boundaries;
@@ -498,9 +567,19 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
             rendered.append(leading_instruction);
             rendered.append_template("<|im_end|>\n");
         }
-    } else if (!reasoning_instructions.empty()) {
+    } else if (sharp_needs_synthetic_system || !reasoning_instructions.empty()) {
+        // Sharp v22.1 always emits a system block; the synthetic one carries only
+        // the terseness instruction. Default chat-style emits only when there
+        // are actual reasoning instructions to convey.
         rendered.append_template("<|im_start|>system\n");
-        rendered.append_template(reasoning_instructions);
+        if (sharp_needs_synthetic_system) {
+            instruction_begin = rendered.size();
+            rendered.append_template(kSharpV22_1TerseInstruction);
+        }
+        if (!reasoning_instructions.empty()) {
+            if (sharp_needs_synthetic_system) { rendered.append_template("\n\n"); }
+            rendered.append_template(reasoning_instructions);
+        }
         rendered.append_template("<|im_end|>\n");
     }
 
@@ -619,7 +698,13 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
         }
         rendered.append_template("<|im_start|>assistant\n");
         add_rewrite_execution_boundary();
-        if (keep_thinking) {
+        // Sharp v22.1 omits the thinking wrapper entirely for history turns that
+        // carry no reasoning, matching the Jinja `{% if message.reasoning_content or
+        // message.reasoning %}` guard. Default chat-style keeps an empty wrapper.
+        const bool is_history_turn = static_cast<long>(i) <= last_query_index;
+        const bool emit_think = keep_thinking && !(chat_style_ == ninfer::ChatStyle::SharpV22_1 &&
+                                                   is_history_turn && reasoning.text.empty());
+        if (emit_think) {
             rendered.append_template("<think>\n");
             add_rewrite_execution_boundary();
             rendered.append(reasoning);
@@ -696,6 +781,66 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
         }
     }
     RenderedFragment final = std::move(rendered).release();
+    if (chat_style_ == ninfer::ChatStyle::SharpV22_1 && !final.text.empty()) {
+        // Sharp v22.1 annotation: splice the terseness instruction into the leading system
+        // content. Find the byte at which the system preamble ends (the byte frontier of
+        // the first non-instruction message boundary). message_boundaries has one entry
+        // per input message; when an instruction message was folded into the preamble,
+        // the entry at index 1 marks where the first user-visible message begins.
+        const std::size_t num_boundaries = message_boundaries.size();
+        std::size_t insert_at = std::string::npos;
+        if (message_begin == 1 && num_boundaries > 1 && message_boundaries[1].has_value()) {
+            insert_at = *message_boundaries[1];
+        } else if (num_boundaries > 0 && message_boundaries[0].has_value()) {
+            insert_at = *message_boundaries[0];
+        }
+        if (insert_at == std::string::npos) {
+            // Fallback: locate the first "assistant\n" opener (within the first 64 KiB).
+            constexpr std::size_t kProbeLimit = 64 * 1024;
+            const std::size_t probe = std::min<std::size_t>(final.text.size(), kProbeLimit);
+            const std::size_t found = final.text.find("assistant\n", 0);
+            insert_at = (found != std::string::npos && found <= probe) ? found : 0;
+        }
+        const std::size_t insertion_len = kSharpV22_1TerseInstruction.size() + 2;  // +"\n\n"
+        // Shift existing literal spans whose begin >= insert_at.
+        for (ByteSpan& span : final.literal_spans) {
+            if (span.begin >= insert_at) {
+                span.begin += insertion_len;
+                span.end   += insertion_len;
+            } else if (span.end > insert_at) {
+                span.end += insertion_len;
+            }
+        }
+        // Shift media placeholder byte spans.
+        for (MediaPlaceholderByteSpec& mp : final.media_placeholders) {
+            if (mp.bytes.begin >= insert_at) {
+                mp.bytes.begin += insertion_len;
+                mp.bytes.end   += insertion_len;
+            } else if (mp.bytes.end > insert_at) {
+                mp.bytes.end += insertion_len;
+            }
+        }
+        // Shift message / cache / rewrite boundaries.
+        const auto shift_boundary = [&](std::optional<std::size_t>& b) {
+            if (b.has_value() && *b >= insert_at) { *b += insertion_len; }
+        };
+        for (std::optional<std::size_t>& b : message_boundaries) { shift_boundary(b); }
+        for (std::optional<std::size_t>& b : cache_boundaries)   { shift_boundary(b); }
+        if (rewrite_checkpoint.has_value() && rewrite_checkpoint->offset >= insert_at) {
+            rewrite_checkpoint->offset += insertion_len;
+        }
+        for (std::size_t& offset : rewrite_execution_boundaries) {
+            if (offset >= insert_at) { offset += insertion_len; }
+        }
+        // Splice the instruction into the text buffer.
+        std::string annotated;
+        annotated.reserve(final.text.size() + insertion_len);
+        annotated.append(final.text, 0, insert_at);
+        annotated.append(kSharpV22_1TerseInstruction);
+        annotated.append("\n\n");
+        annotated.append(final.text, insert_at, std::string::npos);
+        final.text = std::move(annotated);
+    }
     return RenderedChat{.text                         = std::move(final.text),
                         .literal_spans                = std::move(final.literal_spans),
                         .media_placeholders           = std::move(final.media_placeholders),

@@ -30,8 +30,9 @@ newer, a C++20 host compiler, Ninja, `pkg-config`, FFmpeg development libraries
 Build the product binaries:
 
 ```bash
-git clone https://github.com/Neroued/ninfer.git
-cd ninfer
+git clone https://github.com/mr-september/ninfer-sharp.git
+cd ninfer-sharp
+git checkout renderedfragment-ported
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
@@ -148,6 +149,98 @@ linked from each model below.
 | [Qwen3.6-27B](docs/performance/qwen3.6-27b.md#single-request-speculative-decode) `nvfp4` | 11,191.5 tok/s | 2,510.6 tok/s | 252.2 tok/s |
 | [Qwen3.8-27B](docs/performance/qwen3.8-27b.md#single-request-speculative-decode) `groupwise-int` | 3,274.7 tok/s | 1,609.7 tok/s | 224.4 tok/s |
 | [Qwen3.8-27B](docs/performance/qwen3.8-27b.md#single-request-speculative-decode) `nvfp4` | 8,340.4 tok/s | 2,203.1 tok/s | 219.8 tok/s |
+
+## Chat styles
+
+This fork supports an opt-in **Sharp v22.1 chat style** in addition to the
+default NInfer style. The Sharp style appends a verbatim-from-Jinja
+terseness instruction to the system content and shifts the default
+reasoning effort from `XHigh` to `Medium`. It does not modify the
+embedded `chat_template.jinja` of any `.ninfer` artifact — the overlay is
+applied at render time only.
+
+### Enabling Sharp
+
+For `ninfer-serve`, add `--chat-style sharp-v22.1`:
+
+```bash
+ninfer-serve /path/to/qwen3_8_27b_nvfp4.ninfer \
+  --chat-style sharp-v22.1 \
+  --host 127.0.0.1 --port 8080 --vision
+```
+
+For `ninfer` (the CLI), add `--chat-style sharp-v22.1`:
+
+```bash
+ninfer /path/to/qwen3_8_27b_nvfp4.ninfer \
+  --chat-style sharp-v22.1 \
+  --prompt "Explain prefill and decode, then give a concise conclusion." \
+  --max-context 32768 --max-new 8192 \
+  --kv-dtype fp8 --spec mtp --draft-tokens 3 --lm-head-draft
+```
+
+(Use `--messages path/to/messages.json` instead of `--prompt` to send a
+structured OpenAI-format message list.) Both forms accept `--chat-style`.
+Server-wide default only; per-request override via the OpenAI /
+Responses / Anthropic request body is not yet wired.
+
+### Sharp's behavior
+
+| aspect | default | sharp-v22.1 |
+|---|---|---|
+| terseness instruction appended to system content | no | yes (Sharp v22.1's `_terse` Jinja block, verbatim) |
+| default reasoning effort (when none specified) | `XHigh` | `Medium` |
+| explicit `--reasoning-effort none` | no | yes (equivalent to `--no-thinking`) |
+| system block emitted when no system message is present | only if reasoning-effort instructions would be emitted | always (carries the terseness instruction) |
+| empty `<think>` wrappers in history turns | always emitted | omitted (matches Jinja's `{% if message.reasoning_content or message.reasoning %}` guard) |
+| supported `reasoning_effort` levels (CLI / API) | `low` / `medium` / `xhigh` | `low` / `medium` / `high` / `xhigh` (plus `none`; `Minimal` and `Max` are accepted and aliased) |
+
+### Measured impact
+
+End-to-end A/B harness on `qwen3_8_27b_nvfp4.ninfer` with 4,096 max-output
+tokens, MTP3, reasoning effort `medium`:
+
+| task | default completion tokens | sharp completion tokens | reduction |
+|---|---|---|---|
+| `factual`: "Explain how gradient descent works." | 903 | 463 | 49% |
+| `coding`: "Write a Python function to reverse a string without `[::-1]`." | 716 | 235 | 67% |
+| `math`: probability of two red balls from 5+3 | 318 | 173 | 46% |
+| **median** | | | **49%** |
+
+This is comparable to or better than the original Sharp v22.1 Jinja's
+measured −42.2% median, while preserving correctness (Sharp answers
+include derivations and caveats, not bare "5/14" or code without
+explanation). Wall-time reduction is also ~49% median; TTFT is within
+±4 ms of the default style.
+
+### Validation
+
+The Sharp overlay has been validated against:
+
+- **A/B token reduction**: 49% median (qwen3.8-27b, factual/coding/math).
+- **TTFT**: ±4 ms of default (smoke probe across 3 prompt lengths).
+- **HTTP product contract**: `tools/smoke/serve_contract.py` PASSES
+  (`image_prompt_tokens=389` confirms Sharp is applied to image-bearing
+  requests via the `Processor` path).
+- **Robustness**: 6 edge-case fixtures (no system, long system, with
+  cache markers, etc.) all render correctly under Sharp.
+- **Reddit-style leak probes**: 4 cases (no `<think>`, no raw tool
+  markers, no raw tool JSON in content) all clean for both default
+  and Sharp.
+
+A separate validation report with the full numbers, bug-list, and
+diff stats is kept in the project's working notes (vault file
+`Concepts/NInfer-RenderedFragment-Validation-2026-09-03.md`).
+
+### Branch availability
+
+The Sharp feature lives on the `renderedfragment-ported` branch
+of `mr-september/ninfer-sharp`. The `master` branch of this fork
+remains a stable, buildable snapshot at upstream `feaf4dd` (pre-
+refactor) with its own Sharp port on the legacy API. The `dev` branch
+is the working surface for upstream-clean re-development and does
+not contain this feature.
+
 
 ## Evaluation
 

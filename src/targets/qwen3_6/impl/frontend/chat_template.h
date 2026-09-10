@@ -111,6 +111,7 @@ struct ChatRenderOptions {
     bool add_vision_id = false;
     std::vector<std::string> tool_jsons;
     std::vector<PromptCacheMarker> cache_markers;
+    ChatStyle chat_style = ChatStyle::Default;
 };
 
 struct RewriteCheckpointByteSpec {
@@ -138,19 +139,50 @@ enum class ChatTemplateSemantics : std::uint8_t {
     ReasoningEffort,
 };
 
+// Sharp v22.1 chat-style terseness instruction, appended to the leading system
+// content by the Sharp overlay. Exposed so tests can reference the production
+// constant instead of duplicating the string. Verbatim from Sharp v22.1
+// chat_template.jinja (_terse block); preserves the nuanced contract that
+// strips filler/preamble/transitions but never drops correctness, caveats,
+// or uncertainty for brevity.
+inline constexpr std::string_view kSharpV22_1TerseInstruction =
+    "Answer directly, after thinking. Lead with the answer, then only what it needs to be "
+    "correct and usable.\n"
+    "Never: open with preamble or pleasantries; restate the question; add filler transitions; "
+    "hedge with niceties; or repeat a point you've already made.\n"
+    "Always: keep essential steps, caveats, uncertainties, and specifics \u2014 never drop "
+    "correctness or a needed warning for brevity. Keep the final answer lean. Use the least "
+    "structure that conveys it (plain prose when short; lists or code only when they earn their "
+    "place). If genuinely uncertain, say so and explain why \u2014 never omit uncertainty for the "
+    "sake of brevity.\n"
+    "If a user request is genuinely ambiguous, ask a sharp question, don't guess.";
+
 class CompiledChatTemplate {
 public:
     [[nodiscard]] static CompiledChatTemplate resolve(std::string_view source);
+
+    // Sharp v22.1 chat-style overlay: same compiled template, but the resulting RenderedChat
+    // is annotated with the Sharp v22.1 terseness instruction and a Medium default reasoning
+    // effort. Implemented as a post-render annotation; the official .ninfer artifact and its
+    // embedded chat_template.jinja digest are untouched.
+    [[nodiscard]] static CompiledChatTemplate
+    resolve(std::string_view source, ninfer::ChatStyle chat_style);
+
+    [[nodiscard]] ninfer::ChatStyle chat_style() const noexcept { return chat_style_; }
+    [[nodiscard]] bool is_sharp_v22_1() const noexcept {
+        return chat_style_ == ninfer::ChatStyle::SharpV22_1;
+    }
 
     [[nodiscard]] PromptCapabilities capabilities() const noexcept;
     [[nodiscard]] RenderedChat render(const std::vector<ChatMessage>& messages,
                                       ChatRenderOptions options = {}) const;
 
 private:
-    explicit CompiledChatTemplate(ChatTemplateSemantics semantics) noexcept
-        : semantics_(semantics) {}
+    explicit CompiledChatTemplate(ChatTemplateSemantics semantics, ninfer::ChatStyle chat_style) noexcept
+        : semantics_(semantics), chat_style_(chat_style) {}
 
     ChatTemplateSemantics semantics_;
+    ninfer::ChatStyle     chat_style_;
 };
 
 } // namespace ninfer::targets::qwen3_6::frontend_internal
