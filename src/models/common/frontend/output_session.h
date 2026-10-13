@@ -58,6 +58,9 @@ public:
     virtual ToolCallParseDiagnostics diagnostics() const noexcept     = 0;
     virtual std::optional<ToolOutputError> error() const              = 0;
     virtual ConstraintOutputBranch branch() const noexcept            = 0;
+    // Whether committed bytes opened a tool-call region (tool decoders only). OutputSession
+    // latches this into its cleanup gating so stray-marker cleanup never touches tool data.
+    [[nodiscard]] virtual bool in_tool_region() const noexcept        { return false; }
 };
 
 // Model-owned token-framed output parser (e.g., typed multi-block streams delimited by

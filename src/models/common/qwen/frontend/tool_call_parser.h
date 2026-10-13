@@ -36,7 +36,7 @@ public:
     ToolCallOutputDecoder(ToolCallOutputDecoder&&) noexcept;
     ToolCallOutputDecoder& operator=(ToolCallOutputDecoder&&) noexcept;
 
-    [[nodiscard]] bool in_tool_region() const noexcept;
+    [[nodiscard]] bool in_tool_region() const noexcept override;
     [[nodiscard]] ConstraintOutputBranch branch() const noexcept override;
     [[nodiscard]] std::vector<OutputEvent> feed(std::string_view text) override;
     void initialize_continuation(std::string_view prefix);

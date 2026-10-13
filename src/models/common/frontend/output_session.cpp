@@ -123,6 +123,9 @@ struct DecoderState {
     std::string_view content_open;
     bool strip_after_reasoning     = false;
     bool raw_output                = false;
+    // Latched from the tool decoder at commit time: once a tool opener has been published,
+    // decoded bytes are tool-call data and must bypass stray-marker cleanup.
+    bool in_tool_region            = false;
     bool terminal                  = false;
     std::uint64_t decoded_bytes    = 0;
     std::uint32_t reasoning_tokens = 0;
@@ -268,6 +271,14 @@ void feed_decoded_text(DecoderState& state, std::string_view text, const StopPol
         return;
     }
     if (!state.in_reasoning) {
+        if (state.in_tool_region) {
+            // Inside a tool region, decoded bytes are tool-call data: a think-close marker
+            // inside a parameter string is legitimate content for the tool decoder and must
+            // reach it byte-exact. (Grammar/constraint sessions never reach this path: their
+            // tokens flow through the structured decoder instead.)
+            feed_content(state, std::string(text), policy, emitted, committed_tokens, best_match);
+            return;
+        }
         // With preserve_special_tokens enabled (tool-capable requests), a model-emitted
         // think-close token decodes to literal text. Once reasoning has closed - or never
         // opened (thinking disabled) - that tag can never be meaningful content, so drop
@@ -972,6 +983,10 @@ PublishedOutput OutputSession::commit_preview() {
     }
     if (impl_->state.terminal && impl_->body)
         append(impl_->body->finish(impl_->preview_finish_reason));
+    // Carry the decoder's region state into the next preview round: cleanup gating must
+    // reflect whether committed bytes opened a tool region (ported from the sharp salvage
+    // line; the tool decoder is the session's BodyDecoder in this architecture).
+    impl_->state.in_tool_region = impl_->body ? impl_->body->in_tool_region() : false;
     return output;
 }
 
