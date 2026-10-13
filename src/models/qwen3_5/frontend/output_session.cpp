@@ -147,6 +147,9 @@ struct DecoderState {
     bool strip_content_leading     = false;
     bool exact_reasoning_framing   = false;
     bool raw_output                = false;
+    // Latched from the tool decoder at commit time: once a tool opener has been published,
+    // decoded bytes are tool-call data and must bypass stray-marker cleanup.
+    bool in_tool_region            = false;
     bool terminal                  = false;
     std::uint64_t decoded_bytes    = 0;
     std::uint32_t reasoning_tokens = 0;
@@ -272,6 +275,15 @@ void feed_decoded_text(DecoderState& state, std::string_view text, const StopPol
         return;
     }
     if (!state.in_reasoning) {
+        if (state.in_tool_region || state.exact_reasoning_framing) {
+            // Inside a tool region, decoded bytes are tool-call data: a think-close marker
+            // inside a parameter string is legitimate content for the tool decoder and must
+            // reach it byte-exact. Under an active output constraint (grammar session) the
+            // first committed byte decides publication behavior (combined branch selection),
+            // so content must never be buffered for marker cleanup there either.
+            feed_content(state, std::string(text), policy, emitted, committed_tokens, best_match);
+            return;
+        }
         // With preserve_special_tokens enabled (tool-capable requests), a model-emitted
         // think-close token decodes to literal text. Once reasoning has closed - or never
         // opened (thinking disabled) - that tag can never be meaningful content, so drop
@@ -414,6 +426,7 @@ public:
             if (!combined || branch == ConstraintOutputBranch::Tools)
                 tool_call_output.initialize_continuation(continuation);
         }
+        state.in_tool_region = tool_call_output.in_tool_region();
     }
 
     std::shared_ptr<const fi::Tokenizer> tokenizer;
@@ -784,6 +797,9 @@ PublishedOutput OutputSession::commit_preview() {
             }
         }
     }
+    // Carry the decoder's region state into the next preview round: cleanup gating must
+    // reflect whether committed bytes opened a tool region.
+    impl_->state.in_tool_region = impl_->tool_call_output.in_tool_region();
     return output;
 }
 

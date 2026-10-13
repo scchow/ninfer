@@ -766,8 +766,10 @@ int test_reasoning_leak_salvage_shape() {
                                   "<parameter=command>\nls /tmp\n</parameter>\n"
                                   "</function>\n"
                                   "</tool_call>";
-    const auto parsed =
-        fi::parse_qwen_tool_call_output(reasoning, 64, kLegacyContract);
+    // The constrained-decoding rework requires declared tool names; the live salvage
+    // path always has the request's real tools, so declare them here.
+    const auto contract = output_contract_for("bash", Json{{"command", Json{{"type", "string"}}}});
+    const auto parsed = fi::parse_qwen_tool_call_output(reasoning, 64, *contract);
     int failures = 0;
     failures += check(parsed.is_tool_call_response, "reasoning leak parses as tool response");
     failures += check(parsed.tool_calls.size() == 1, "leaked call salvaged");
@@ -784,8 +786,10 @@ int test_reasoning_leak_multiple_blocks() {
     const std::string reasoning = "I need two commands.\n"
                                   "<tool_call>\n<function=a>\n<parameter=x>\n1\n</parameter>\n</function>\n</tool_call>\n"
                                   "<tool_call>\n<function=b>\n<parameter=y>\ntwo\n</parameter>\n</function>\n</tool_call>";
-    const auto parsed =
-        fi::parse_qwen_tool_call_output(reasoning, 64, kLegacyContract);
+    const auto contract = contract_from_definitions({
+        tool_definition("a", Json{{"x", Json{{"type", "string"}}}}),
+        tool_definition("b", Json{{"y", Json{{"type", "string"}}}})});
+    const auto parsed = fi::parse_qwen_tool_call_output(reasoning, 64, *contract);
     int failures = 0;
     failures += check(parsed.is_tool_call_response, "multi-block reasoning leak is tool response");
     failures += check(parsed.tool_calls.size() == 2, "both leaked calls salvaged");
@@ -809,8 +813,10 @@ int test_reasoning_truncated_block_no_salvage() {
     // Generation cut mid-call in the reasoning channel: no complete block, so nothing is
     // salvaged and the raw text stays as content (turn remains a normal stop).
     const std::string reasoning = "Let me run it.\n<tool_call>\n<function=bash>\n<parameter=command>\nls";
-    const auto parsed =
-        fi::parse_qwen_tool_call_output(reasoning, 64, kLegacyContract);
+    // The constrained-decoding rework requires declared tool names; the live salvage
+    // path always has the request's real tools, so declare them here.
+    const auto contract = output_contract_for("bash", Json{{"command", Json{{"type", "string"}}}});
+    const auto parsed = fi::parse_qwen_tool_call_output(reasoning, 64, *contract);
     int failures = 0;
     failures += check(!parsed.is_tool_call_response, "truncated reasoning block not salvaged");
     failures += check(parsed.content == reasoning, "truncated reasoning preserved verbatim");
@@ -823,7 +829,8 @@ int test_reasoning_channel_filter_holdback() {
     // block is retained structurally (region dropped), an incomplete one is restored verbatim.
     const std::string stream = "thinking out loud\n<tool_call>\n<function=bash>\n<parameter=command>\nls\n"
                                "</parameter>\n</function>\n</tool_call>";
-    fi::ToolCallOutputDecoder salvaged(std::make_shared<const fi::ToolCallOutputContract>(kLegacyContract), 64);
+    const auto contract = output_contract_for("bash", Json{{"command", Json{{"type", "string"}}}});
+    fi::ToolCallOutputDecoder salvaged(contract, 64);
     std::string visible;
     for (std::size_t i = 0; i < stream.size(); i += 7) {
         visible += salvaged.feed(stream.substr(i, 7));
@@ -836,7 +843,7 @@ int test_reasoning_channel_filter_holdback() {
     failures += check(terminal.tool_calls.size() == 1, "salvaged region retained structurally at finish");
 
     const std::string truncated = "thinking out loud\n<tool_call>\n<function=bash>";
-    fi::ToolCallOutputDecoder not_salvaged(std::make_shared<const fi::ToolCallOutputContract>(kLegacyContract), 64);
+    fi::ToolCallOutputDecoder not_salvaged(contract, 64);
     std::string restored;
     for (std::size_t i = 0; i < truncated.size(); i += 7) {
         restored += not_salvaged.feed(truncated.substr(i, 7));
