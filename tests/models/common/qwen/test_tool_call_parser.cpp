@@ -20,6 +20,10 @@ using tool_decoder_test::completed;
 using Json   = nlohmann::json;
 namespace fi = ninfer::models::qwen::frontend;
 
+// The reasoning-channel salvage tests parse against a legacy contract with no declared
+// tools (lenient name handling), matching the pre-constrained-decoding fixture.
+const fi::ToolCallOutputContract kLegacyContract;
+
 int fail(const std::string& message) {
     std::cerr << "FAIL: " << message << '\n';
     return 1;
