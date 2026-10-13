@@ -350,6 +350,8 @@ public:
         }
     }
 
+    [[nodiscard]] bool disconnected() const noexcept { return disconnected_; }
+
 private:
     void publish_reasoning(const std::string& text) {
         // Once content has streamed, late reasoning cannot be delivered: the chat and
@@ -360,8 +362,6 @@ private:
         sink_->on_reasoning(text);
     }
     }
-
-    [[nodiscard]] bool disconnected() const noexcept { return disconnected_; }
 
     template <class Callback>
     void deliver(Callback&& callback) {
@@ -575,7 +575,7 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
     if (sink != nullptr) {
         output_sink = std::make_unique<ServiceOutputSink>(
             *sink, prepared.tool_capable,
-            prepared.tool_capable ? fi::build_tool_call_output_contract(prepared.tool_jsons, true)
+            prepared.tool_capable ? fi::build_tool_call_output_contract(prepared.tool_jsons)
                                   : nullptr,
             prepared.tool_name_max_length);
     }
@@ -617,7 +617,7 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
         // while still in the reasoning channel (~10% of tool turns). The content-channel
         // decoder never sees those, so without this the turn ends finish=stop with raw tool
         // XML stranded in reasoning_content and no structured calls for clients to execute.
-        auto salvage_contract = fi::build_tool_call_output_contract(prepared.tool_jsons, true);
+        auto salvage_contract = fi::build_tool_call_output_contract(prepared.tool_jsons);
         fi::ParsedToolCallOutput leaked =
             fi::parse_qwen_tool_call_output(outcome.reasoning, prepared.tool_name_max_length,
                                             *salvage_contract);
