@@ -361,7 +361,6 @@ private:
         if (saw_content_ || text.empty() || !sink_->on_reasoning) { return; }
         sink_->on_reasoning(text);
     }
-    }
 
     template <class Callback>
     void deliver(Callback&& callback) {
