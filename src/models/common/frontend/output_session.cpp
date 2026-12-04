@@ -164,6 +164,13 @@ std::size_t reasoning_hold(std::string_view bytes, std::string_view close,
                     longest_suffix_prefix(bytes, content_open, true));
 }
 
+// The stray marker to drop from content once reasoning has closed (or never opened): the
+// session's per-model close marker when reasoning framing is configured, otherwise the
+// Qwen-family literal that models emit as an ordinary (non-special) token.
+std::string_view stray_close_marker(const DecoderState& state) {
+    return !state.reasoning_close.empty() ? state.reasoning_close : std::string_view("</think>");
+}
+
 void feed_semantic_thinking(SemanticThinkingState& state, std::string_view bytes) {
     if (!state.in_reasoning || bytes.empty()) { return; }
     state.close_pending.append(bytes);
@@ -288,17 +295,18 @@ void feed_decoded_text(DecoderState& state, std::string_view text, const StopPol
         // think_marker_pending until it resolves. Raw sessions returned above and are never
         // cleaned up.
         state.think_marker_pending.append(text);
+        const std::string_view close_marker = stray_close_marker(state);
         const std::size_t hold =
-            longest_suffix_prefix(state.think_marker_pending, kThinkClose, true);
+            longest_suffix_prefix(state.think_marker_pending, close_marker, true);
         const std::size_t resolved_end = state.think_marker_pending.size() - hold;
         std::string cleaned;
         cleaned.reserve(resolved_end);
         std::size_t begin = 0;
         for (;;) {
-            const std::size_t found = state.think_marker_pending.find(kThinkClose, begin);
+            const std::size_t found = state.think_marker_pending.find(close_marker, begin);
             if (found == std::string::npos || found >= resolved_end) { break; }
             cleaned.append(state.think_marker_pending.substr(begin, found - begin));
-            begin = found + kThinkClose.size();
+            begin = found + close_marker.size();
         }
         cleaned.append(state.think_marker_pending.substr(begin, resolved_end - begin));
         state.think_marker_pending.erase(0, resolved_end);
@@ -361,7 +369,8 @@ void terminalize(DecoderState& state, const StopPolicy& policy, DecodedOutput& e
         if (!state.think_marker_pending.empty()) {
             std::string held = std::move(state.think_marker_pending);
             state.think_marker_pending.clear();
-            if (const std::size_t marker = held.find(kThinkClose); marker != std::string::npos) {
+            if (const std::size_t marker = held.find(stray_close_marker(state));
+                marker != std::string::npos) {
                 held.resize(marker);
             }
             if (!held.empty()) {
