@@ -2,7 +2,7 @@
 
 #include "product/media_acquire/acquire.h"
 #include "serve/translate.h"
-#include "models/qwen3_5/frontend/tool_call_parser.h"
+#include "models/common/qwen/frontend/tool_call_parser.h"
 
 #include <algorithm>
 #include <cctype>
@@ -17,7 +17,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace fi = ninfer::models::qwen3_5::frontend;
+namespace fi = ninfer::models::qwen::frontend;
 
 namespace ninfer::serve {
 
