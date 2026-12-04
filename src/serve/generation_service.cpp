@@ -318,14 +318,24 @@ public:
                     if constexpr (std::is_same_v<T, ninfer::OutputDelta>) {
                         if (delta.text.empty()) return;
                         if (delta.channel == ninfer::OutputChannel::Reasoning) {
-                            // With tools enabled, hold back a trailing reasoning region that
-                            // could be a tool call: when the model skips think-close it emits
-                            // the call in this channel, and streaming it verbatim would bake
-                            // raw tool XML into client history.
-                            std::string visible = filter_tool_calls_
-                                                      ? reasoning_filter_.feed(delta.text)
-                                                      : std::move(delta.text);
-                            publish_reasoning(visible);
+                            if (filter_tool_calls_) {
+                                // With tools enabled, hold back a trailing reasoning region
+                                // that could be a tool call: when the model skips think-close
+                                // it emits the call in this channel, and streaming it verbatim
+                                // would bake raw tool XML into client history. The decoder's
+                                // reasoning deltas are the visible part; its tool events are
+                                // deliberately dropped here - the final (non-stream) salvage
+                                // path re-derives the structured calls, so forwarding them
+                                // live would duplicate them.
+                                for (const auto& held : reasoning_filter_.feed(delta.text)) {
+                                    if (const auto* reasoning =
+                                            std::get_if<ninfer::OutputDelta>(&held)) {
+                                        publish_reasoning(reasoning->text);
+                                    }
+                                }
+                            } else {
+                                publish_reasoning(delta.text);
+                            }
                         } else if (sink_->on_content) {
                             saw_content_ = true;
                             sink_->on_content(delta.text);
@@ -346,7 +356,13 @@ public:
     // flushes the decoder's restored region verbatim.
     void finish(bool reasoning_salvaged) {
         if (filter_tool_calls_ && !reasoning_salvaged) {
-            deliver([&] { publish_reasoning(reasoning_filter_.finish().content); });
+            // Flush the decoder's restored region verbatim (tool events dropped: the
+            // non-stream path owns the structured calls).
+            for (const auto& held : reasoning_filter_.finish()) {
+                if (const auto* reasoning = std::get_if<ninfer::OutputDelta>(&held)) {
+                    deliver([&] { publish_reasoning(reasoning->text); });
+                }
+            }
         }
     }
 
